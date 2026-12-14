@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Money Tracker</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icone-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Money Tracker">
+<meta name="theme-color" content="#10130f">
+<style>
+:root{--fundo:#f4f5f1;--cartao:#fff;--tinta:#161a14;--fraco:#646b60;--linha:#d9ddd3;--saiu:#b3361f;--entrou:#1d7a43;--marca:#161a14;--sobre:#fff}
+@media (prefers-color-scheme:dark){:root{--fundo:#10130f;--cartao:#1b1f19;--tinta:#eef1ea;--fraco:#9aa294;--linha:#30362c;--saiu:#ff8a70;--entrou:#6fd697;--marca:#eef1ea;--sobre:#10130f}}
+*{box-sizing:border-box;margin:0}
+body{background:var(--fundo);color:var(--tinta);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 24px);max-width:480px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
+#estado{font-size:14px;color:var(--fraco)}
+#estado.alerta{color:var(--saiu);font-weight:600}
+button,input{font:inherit;color:inherit}
+button{background:var(--cartao);border:1px solid var(--linha);border-radius:12px;padding:12px;min-height:46px;cursor:pointer}
+button[aria-pressed=true]{background:var(--marca);color:var(--sobre);border-color:var(--marca);font-weight:600}
+button:disabled{opacity:.45}
+input{width:100%;background:var(--cartao);border:1px solid var(--linha);border-radius:12px;padding:12px;min-height:46px;font-size:17px}
+#valor{font-size:44px;font-weight:700;text-align:center;font-variant-numeric:tabular-nums;margin:10px 0}
+.dois{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.frentes{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+label,.rotulo{display:block;font-size:13px;color:var(--fraco);margin:14px 0 6px}
+#salvar{width:100%;margin-top:18px;background:var(--marca);color:var(--sobre);font-weight:700;font-size:18px;min-height:54px}
+#aviso{min-height:22px;margin-top:8px;text-align:center;font-size:14px}
+ul{list-style:none;padding:0}
+li{display:flex;gap:10px;align-items:center;border-top:1px solid var(--linha);padding:10px 0}
+li div{flex:1;min-width:0;overflow-wrap:anywhere}
+li small{display:block;color:var(--fraco)}
+li b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.Saiu b{color:var(--saiu)}.Entrou b{color:var(--entrou)}
+li button{padding:6px 10px;min-height:36px;font-size:13px}
+details{margin-top:22px}summary{cursor:pointer;color:var(--fraco);padding:8px 0}
+details button{width:100%;margin-top:10px}
+</style>
+</head>
+<body>
+<header><span id="estado" role="status"></span><button id="enviar" type="button">Enviar</button></header>
+
+<form id="form" autocomplete="off">
+  <div class="dois" id="tipos"></div>
+  <input id="valor" inputmode="numeric" aria-label="Valor" value="R$ 0,00">
+  <span class="rotulo">Frente</span>
+  <div class="frentes" id="frentes"></div>
+  <label for="oque">O que foi</label>
+  <input id="oque" maxlength="120" enterkeyhint="done">
+  <label for="data">Data</label>
+  <input id="data" type="date">
+  <button id="salvar">Salvar</button>
+  <p id="aviso" role="status"></p>
+</form>
+
+<span class="rotulo">Últimos lançamentos</span>
+<ul id="lista"></ul>
+
+<details id="ajustes">
+  <summary>Ajustes</summary>
+  <label for="nomes">Frentes, separadas por vírgula (a primeira já vem marcada)</label>
+  <input id="nomes" autocorrect="off">
+  <label for="url">Endereço da planilha (termina em /exec)</label>
+  <input id="url" type="url" autocapitalize="off" autocorrect="off">
+  <label for="chave">Chave</label>
+  <input id="chave" type="password" autocapitalize="off" autocorrect="off">
+  <button id="gravar" type="button">Guardar ajustes</button>
+  <button id="copiar" type="button">Copiar pendentes (cópia de segurança)</button>
+</details>
+
+<script>
+const $ = id => document.getElementById(id);
+const ler = (k, padrao) => { try { return JSON.parse(localStorage.getItem(k)) ?? padrao } catch { return padrao } };
+const guardar = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+const itens = () => ler("itens", []);
+const reais = c => (c / 100).toLocaleString("pt-BR", {style:"currency", currency:"BRL"});
+const hoje = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10) };
+// os nomes das frentes ficam só no celular (Ajustes), nunca neste código
+const frentes = () => ler("frentes", []);
+let tipo = "Saiu", frente = frentes()[0] || "", centavos = 0, enviando = false, erro = "";
+
+function botoes(alvo, opcoes, atual, aoEscolher) {
+  $(alvo).replaceChildren(...opcoes.map(o => {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = o; b.setAttribute("aria-pressed", o === atual());
+    b.onclick = () => { aoEscolher(o); desenharEscolhas() };
+    return b;
+  }));
+}
+function desenharEscolhas() {
+  botoes("tipos", ["Saiu","Entrou"], () => tipo, v => tipo = v);
+  botoes("frentes", frentes(), () => frente, v => frente = v);
+}
+
+function desenhar() {
+  const todos = itens(), pend = todos.filter(i => !i.enviado);
+  const n = pend.length;
+  let texto = n ? `${n} ${n > 1 ? "pendentes" : "pendente"} no celular` : "Tudo enviado";
+  if (enviando) texto = "Enviando…";
+  else if (n && erro) texto += ` · ${erro}`;
+  $("estado").textContent = texto;
+  $("estado").className = n && !enviando ? "alerta" : "";
+  $("enviar").disabled = enviando || !n;
+  const mostrar = [...pend, ...todos.filter(i => i.enviado).slice(-10)].sort((a, b) => b.criado.localeCompare(a.criado));
+  $("lista").replaceChildren(...mostrar.map(i => {
+    const li = document.createElement("li"); li.className = i.tipo;
+    const div = document.createElement("div"), small = document.createElement("small"), b = document.createElement("b");
+    div.textContent = i.oque;
+    small.textContent = `${i.data.split("-").reverse().join("/")} · ${i.frente} · ${i.enviado ? "enviado" : "pendente"}`;
+    div.append(small);
+    b.textContent = (i.tipo === "Saiu" ? "− " : "+ ") + reais(i.centavos);
+    li.append(div, b);
+    if (!i.enviado) {
+      const x = document.createElement("button"); x.type = "button"; x.textContent = "Apagar"; x.disabled = enviando;
+      x.onclick = () => { if (confirm(`Apagar "${i.oque}" (${reais(i.centavos)})?`)) { guardar("itens", itens().filter(o => o.id !== i.id)); desenhar() } };
+      li.append(x);
+    }
+    return li;
+  }));
+}
+
+async function enviar() {
+  const cfg = ler("cfg", {}), pend = itens().filter(i => !i.enviado).slice(0, 100);
+  if (enviando || !pend.length) return;
+  if (!cfg.url || !cfg.chave) { erro = "falta configurar em Ajustes"; return desenhar() }
+  enviando = true; erro = ""; desenhar();
+  let seguir = false;
+  const corta = new AbortController(), prazo = setTimeout(() => corta.abort(), 20000);
+  try {
+    // text/plain evita a checagem prévia (CORS) que o Apps Script não responde
+    const r = await fetch(cfg.url, {method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, signal:corta.signal,
+      body: JSON.stringify({chave: cfg.chave, itens: pend})});
+    const resp = await r.json();
+    if (!resp.ok) throw new Error(resp.erro || "a planilha recusou");
+    const ok = new Set(resp.ids);
+    // relê a lista: pode ter entrado lançamento durante o envio
+    const todos = itens().map(i => ok.has(i.id) ? {...i, enviado: true} : i);
+    const velhos = new Set(todos.filter(i => i.enviado).slice(0, -30).map(i => i.id));
+    guardar("itens", todos.filter(i => !velhos.has(i.id)));
+    if (pend.some(i => !ok.has(i.id))) erro = "a planilha não aceitou algum";
+    else seguir = true;
+  } catch (e) {
+    erro = e.message === "chave errada" ? "chave errada" : "não consegui enviar";
+  } finally {
+    clearTimeout(prazo); enviando = false; desenhar();
+  }
+  if (seguir) enviar();
+}
+
+$("valor").addEventListener("input", e => {
+  centavos = Number(e.target.value.replace(/\D/g, "").slice(0, 9));
+  e.target.value = reais(centavos);
+});
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const oque = $("oque").value.trim(), data = $("data").value;
+  if (!frente) { $("aviso").textContent = "Cadastre as frentes em Ajustes."; $("ajustes").open = true; return }
+  if (!centavos || !oque || !data) { $("aviso").textContent = "Preencha valor, o que foi e data."; return }
+  const id = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  try { guardar("itens", [...itens(), {id, data, tipo, centavos, frente, oque, criado: new Date().toISOString(), enviado: false}]) }
+  catch { $("aviso").textContent = "Não consegui salvar no celular."; return }
+  $("aviso").textContent = `Salvo: ${reais(centavos)}`;
+  centavos = 0; tipo = "Saiu"; frente = frentes()[0];
+  $("valor").value = reais(0); $("oque").value = ""; $("data").value = hoje();
+  document.activeElement.blur();
+  desenharEscolhas(); desenhar(); enviar();
+});
+$("enviar").onclick = enviar;
+$("gravar").onclick = () => {
+  const url = $("url").value.trim(), chave = $("chave").value.trim();
+  const valido = /^https:\/\/script\.google\.com\/.+\/exec$/.test(url) || /^http:\/\/localhost:\d+\/exec$/.test(url);
+  if (!valido || !chave) { alert("Confira o endereço (do script.google.com, terminando em /exec) e a chave."); return }
+  const lista = [...new Set($("nomes").value.split(",").map(s => s.trim()).filter(Boolean))];
+  if (!lista.length) { alert("Escreva pelo menos uma frente."); return }
+  guardar("frentes", lista); if (!lista.includes(frente)) frente = lista[0];
+  guardar("cfg", {url, chave}); erro = ""; $("aviso").textContent = ""; $("ajustes").open = false; desenharEscolhas(); desenhar(); enviar();
+};
+$("copiar").onclick = async () => {
+  const texto = itens().filter(i => !i.enviado).map(i => [i.id, i.data, i.tipo, (i.centavos / 100).toFixed(2), i.frente, i.oque].join(" | ")).join("\n");
+  if (!texto) return alert("Não há pendentes.");
+  try { await navigator.clipboard.writeText(texto); alert("Pendentes copiados.") } catch { prompt("Copie:", texto) }
+};
+addEventListener("online", enviar);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (!$("oque").value && !centavos) $("data").value = hoje(); enviar() } });
+
+const cfg = ler("cfg", {});
+$("url").value = cfg.url || ""; $("chave").value = cfg.chave || "";
+$("nomes").value = frentes().join(", ");
+$("ajustes").open = !cfg.url || !frentes().length;
+$("data").value = hoje();
+desenharEscolhas(); desenhar(); enviar();
+navigator.storage?.persist?.();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
